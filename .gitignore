@@ -4,3 +4,4 @@ __pycache__/
 *.pt
 videos/*.mp4
 .vscode/
+.idea/
