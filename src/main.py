@@ -1,10 +1,11 @@
 """Smart Parking AI - application entry point.
 
-Reads a recorded parking lot video frame by frame and displays it.
-Vehicle detection and occupancy analysis are added in later steps.
+Reads a recorded parking lot video frame by frame, detects vehicles with
+YOLOv8 and displays the annotated frames. Parking space occupancy analysis
+is added in later steps.
 
 Usage:
-    python src/main.py --video videos/parking.mp4
+    python src/main.py --video videos/parking.mp4 --model models/yolov8n.pt
 
 Controls:
     SPACE  pause / resume
@@ -12,9 +13,13 @@ Controls:
 """
 
 import argparse
+import time
 from pathlib import Path
 
 import cv2
+
+from detection import VehicleDetector
+from visualization import draw_detections, draw_info_panel
 
 WINDOW_NAME = "Smart Parking AI"
 QUIT_KEY = ord("q")
@@ -26,7 +31,7 @@ def parse_args() -> argparse.Namespace:
     """Parse command-line arguments.
 
     Returns:
-        Parsed arguments with a ``video`` attribute holding the input video path.
+        Parsed arguments with ``video`` and ``model`` paths.
     """
     parser = argparse.ArgumentParser(
         description="Detect free and occupied parking spaces in a recorded video."
@@ -36,6 +41,12 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         required=True,
         help="path to the input video, e.g. videos/parking.mp4",
+    )
+    parser.add_argument(
+        "--model",
+        type=Path,
+        required=True,
+        help="path to the YOLOv8 weights, e.g. models/yolov8n.pt",
     )
     return parser.parse_args()
 
@@ -55,13 +66,20 @@ def get_frame_delay(fps: float) -> int:
 
 
 def main() -> None:
-    """Open the video, display each frame, and handle user input."""
+    """Run vehicle detection on each video frame and display the result."""
     args = parse_args()
     video_path: Path = args.video
+    model_path: Path = args.model
 
     if not video_path.exists():
         print(f"Error: video not found: {video_path}")
         return
+    if not model_path.exists():
+        print(f"Error: model not found: {model_path}")
+        return
+
+    print(f"Loading model: {model_path.name}")
+    detector = VehicleDetector(model_path)
 
     cap = cv2.VideoCapture(str(video_path))
     # OpenCV does not raise on failure, so the result must be checked explicitly.
@@ -85,22 +103,26 @@ def main() -> None:
             break
 
         frame_number += 1
-        if frame_number == 1:
-            print(f"Frame shape (height, width, channels): {frame.shape}")
 
-        cv2.putText(
+        start = time.perf_counter()
+        detections = detector.detect(frame)
+        inference_ms = (time.perf_counter() - start) * 1000
+
+        draw_detections(frame, detections)
+        draw_info_panel(
             frame,
-            f"Frame: {frame_number}/{total_frames}",
-            org=(20, 40),
-            fontFace=cv2.FONT_HERSHEY_SIMPLEX,
-            fontScale=1,
-            color=(255, 255, 255),  # OpenCV uses BGR order
-            thickness=2,
+            [
+                f"Frame: {frame_number}/{total_frames}",
+                f"Vehicles: {len(detections)}",
+                f"Inference: {inference_ms:.0f} ms",
+            ],
         )
         cv2.imshow(WINDOW_NAME, frame)
 
+        # Detection already takes time, so only wait for what is left of the frame delay.
         # waitKey is also required for the window to refresh.
-        key = cv2.waitKey(delay_ms) & 0xFF
+        wait_ms = max(1, delay_ms - int(inference_ms))
+        key = cv2.waitKey(wait_ms) & 0xFF
         if key == QUIT_KEY:
             print("Stopped by user.")
             break
