@@ -4,36 +4,81 @@ import cv2
 import numpy as np
 
 from detection import Detection
+from occupancy import status_label
 from parking_space import ParkingSpace
 
 # Colors are in BGR order, as used by OpenCV.
 DETECTION_COLOR = (255, 200, 0)  # light blue
-SPACE_COLOR = (0, 255, 255)  # yellow
+SPACE_COLOR = (0, 255, 255)  # yellow, for spaces without a known status
+FREE_COLOR = (0, 200, 0)  # green
+OCCUPIED_COLOR = (0, 0, 255)  # red
 TEXT_COLOR = (255, 255, 255)  # white
 PANEL_COLOR = (0, 0, 0)  # black
 
+FILL_OPACITY = 0.25  # Opacity of the colored fill inside each space (0 = none, 1 = solid)
+
 FONT = cv2.FONT_HERSHEY_SIMPLEX
+SPACE_FONT_SCALE = 0.4
 PANEL_FONT_SCALE = 0.45
 PANEL_THICKNESS = 1
 PANEL_PADDING = 6
 PANEL_LINE_HEIGHT = 18
 
 
-def draw_parking_spaces(frame: np.ndarray, spaces: list[ParkingSpace]) -> None:
-    """Draw the outline and number of each parking space.
+def format_duration(seconds: float) -> str:
+    """Format a duration in seconds as MM:SS, e.g. 75.4 -> "01:15"."""
+    minutes, secs = divmod(int(seconds), 60)
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def draw_parking_spaces(
+    frame: np.ndarray,
+    spaces: list[ParkingSpace],
+    statuses: dict[int, bool] | None = None,
+    durations: dict[int, float] | None = None,
+) -> None:
+    """Draw each parking space, colored by its status when one is given.
+
+    Free spaces are green and occupied spaces red, both with a translucent fill
+    and a label such as "12 FREE". Without statuses, spaces are drawn in yellow
+    with their number only. When durations are given, occupied spaces also show
+    a timer in their bottom-left corner.
 
     Args:
         frame: Image to draw on. It is modified in place.
         spaces: Parking spaces to draw.
+        statuses: Optional mapping from space ID to True if occupied, False if free.
+        durations: Optional mapping from space ID to occupied time in seconds.
     """
+    if statuses is not None:
+        # Draw the fills on a copy and blend it with the frame to make them translucent.
+        overlay = frame.copy()
+        for space in spaces:
+            x1, y1, x2, y2 = space.box
+            color = OCCUPIED_COLOR if statuses.get(space.space_id, False) else FREE_COLOR
+            cv2.rectangle(overlay, (x1, y1), (x2, y2), color, thickness=-1)
+        cv2.addWeighted(overlay, FILL_OPACITY, frame, 1 - FILL_OPACITY, 0, dst=frame)
+
     for space in spaces:
         x1, y1, x2, y2 = space.box
-        cv2.rectangle(frame, (x1, y1), (x2, y2), SPACE_COLOR, thickness=2)
-        cv2.putText(frame, str(space.space_id), (x1 + 4, y1 + 16), FONT, 0.45, SPACE_COLOR, 1)
+        if statuses is None:
+            color = SPACE_COLOR
+            label = str(space.space_id)
+        else:
+            occupied = statuses.get(space.space_id, False)
+            color = OCCUPIED_COLOR if occupied else FREE_COLOR
+            label = f"{space.space_id} {status_label(occupied)}"
+
+        cv2.rectangle(frame, (x1, y1), (x2, y2), color, thickness=2)
+        cv2.putText(frame, label, (x1 + 4, y1 + 14), FONT, SPACE_FONT_SCALE, TEXT_COLOR, 1)
+
+        if durations is not None and space.space_id in durations:
+            timer = format_duration(durations[space.space_id])
+            cv2.putText(frame, timer, (x1 + 4, y2 - 5), FONT, SPACE_FONT_SCALE, TEXT_COLOR, 1)
 
 
 def draw_detections(frame: np.ndarray, detections: list[Detection]) -> None:
-    """Draw a bounding box and a label for each detected vehicle.
+    """Draw a thin bounding box for each detected vehicle.
 
     Args:
         frame: Image to draw on. It is modified in place.
@@ -41,12 +86,7 @@ def draw_detections(frame: np.ndarray, detections: list[Detection]) -> None:
     """
     for detection in detections:
         x1, y1, x2, y2 = detection.box
-        cv2.rectangle(frame, (x1, y1), (x2, y2), DETECTION_COLOR, thickness=2)
-
-        label = f"{detection.label} {detection.confidence:.2f}"
-        # Keep the label inside the image when the box touches the top edge.
-        label_y = max(y1 - 5, 12)
-        cv2.putText(frame, label, (x1, label_y), FONT, 0.4, DETECTION_COLOR, 1)
+        cv2.rectangle(frame, (x1, y1), (x2, y2), DETECTION_COLOR, thickness=1)
 
 
 def draw_info_panel(frame: np.ndarray, lines: list[str]) -> None:

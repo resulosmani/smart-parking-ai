@@ -148,7 +148,8 @@ def main() -> None:
         previous_statuses = statuses
         occupied_count = sum(statuses.values())
 
-        draw_parking_spaces(frame, spaces)
+        durations = tracker.occupied_durations(fps)
+        draw_parking_spaces(frame, spaces, statuses, durations)
         draw_detections(frame, detections)
         draw_info_panel(
             frame,
