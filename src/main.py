@@ -1,8 +1,7 @@
 """Smart Parking AI - application entry point.
 
 Reads a recorded parking lot video frame by frame, detects vehicles with
-YOLOv8 and draws the predefined parking spaces. Occupancy analysis is added
-in later steps.
+YOLOv8 and decides which predefined parking spaces are occupied.
 
 Usage:
     python src/main.py --video videos/parking.mp4 --model models/yolov8n-obb.pt --spaces data/parking_spaces.json
@@ -19,6 +18,7 @@ from pathlib import Path
 import cv2
 
 from detection import VehicleDetector
+from occupancy import OccupancyTracker, status_label
 from parking_space import load_parking_spaces
 from visualization import draw_detections, draw_info_panel, draw_parking_spaces
 
@@ -72,8 +72,31 @@ def get_frame_delay(fps: float) -> int:
     return max(1, int(1000 / fps))
 
 
+def log_status_changes(previous: dict[int, bool], current: dict[int, bool], frame_number: int) -> int:
+    """Print every space whose status changed since the previous frame.
+
+    Args:
+        previous: Space statuses from the previous frame (empty on the first frame).
+        current: Space statuses from the current frame.
+        frame_number: Number of the current frame, for the log message.
+
+    Returns:
+        Number of spaces that changed status.
+    """
+    changes = 0
+    for space_id, occupied in current.items():
+        was_occupied = previous.get(space_id)
+        if was_occupied is not None and was_occupied != occupied:
+            changes += 1
+            print(
+                f"Frame {frame_number}: space {space_id} "
+                f"{status_label(was_occupied)} -> {status_label(occupied)}"
+            )
+    return changes
+
+
 def main() -> None:
-    """Run vehicle detection on each video frame and display the result."""
+    """Run vehicle detection and occupancy analysis on each frame and display the result."""
     args = parse_args()
     video_path: Path = args.video
     model_path: Path = args.model
@@ -89,6 +112,7 @@ def main() -> None:
 
     print(f"Loading model: {model_path.name}")
     detector = VehicleDetector(model_path)
+    tracker = OccupancyTracker(spaces)
 
     cap = cv2.VideoCapture(str(video_path))
     # OpenCV does not raise on failure, so the result must be checked explicitly.
@@ -104,6 +128,8 @@ def main() -> None:
 
     delay_ms = get_frame_delay(fps)
     frame_number = 0
+    previous_statuses: dict[int, bool] = {}
+    total_changes = 0
 
     while True:
         success, frame = cap.read()
@@ -117,13 +143,18 @@ def main() -> None:
         detections = detector.detect(frame)
         inference_ms = (time.perf_counter() - start) * 1000
 
+        statuses = tracker.update(detections)
+        total_changes += log_status_changes(previous_statuses, statuses, frame_number)
+        previous_statuses = statuses
+        occupied_count = sum(statuses.values())
+
         draw_parking_spaces(frame, spaces)
         draw_detections(frame, detections)
         draw_info_panel(
             frame,
             [
                 f"Frame: {frame_number}/{total_frames}",
-                f"Spaces: {len(spaces)}",
+                f"Occupied: {occupied_count}/{len(spaces)}",
                 f"Vehicles: {len(detections)}",
                 f"Inference: {inference_ms:.0f} ms",
             ],
@@ -144,6 +175,7 @@ def main() -> None:
             print("Window closed.")
             break
 
+    print(f"Status changes: {total_changes}")
     cap.release()
     cv2.destroyAllWindows()
 
