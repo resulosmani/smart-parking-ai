@@ -1,11 +1,11 @@
 """Smart Parking AI - application entry point.
 
 Reads a recorded parking lot video frame by frame, detects vehicles with
-YOLOv8 and displays the annotated frames. Parking space occupancy analysis
-is added in later steps.
+YOLOv8 and draws the predefined parking spaces. Occupancy analysis is added
+in later steps.
 
 Usage:
-    python src/main.py --video videos/parking.mp4 --model models/yolov8n.pt
+    python src/main.py --video videos/parking.mp4 --model models/yolov8n-obb.pt --spaces data/parking_spaces.json
 
 Controls:
     SPACE  pause / resume
@@ -19,7 +19,8 @@ from pathlib import Path
 import cv2
 
 from detection import VehicleDetector
-from visualization import draw_detections, draw_info_panel
+from parking_space import load_parking_spaces
+from visualization import draw_detections, draw_info_panel, draw_parking_spaces
 
 WINDOW_NAME = "Smart Parking AI"
 QUIT_KEY = ord("q")
@@ -31,7 +32,7 @@ def parse_args() -> argparse.Namespace:
     """Parse command-line arguments.
 
     Returns:
-        Parsed arguments with ``video`` and ``model`` paths.
+        Parsed arguments with ``video``, ``model`` and ``spaces`` paths.
     """
     parser = argparse.ArgumentParser(
         description="Detect free and occupied parking spaces in a recorded video."
@@ -46,7 +47,13 @@ def parse_args() -> argparse.Namespace:
         "--model",
         type=Path,
         required=True,
-        help="path to the YOLOv8 weights, e.g. models/yolov8n.pt",
+        help="path to the YOLOv8 weights, e.g. models/yolov8n-obb.pt",
+    )
+    parser.add_argument(
+        "--spaces",
+        type=Path,
+        required=True,
+        help="JSON file with parking spaces, e.g. data/parking_spaces.json",
     )
     return parser.parse_args()
 
@@ -70,13 +77,15 @@ def main() -> None:
     args = parse_args()
     video_path: Path = args.video
     model_path: Path = args.model
+    spaces_path: Path = args.spaces
 
-    if not video_path.exists():
-        print(f"Error: video not found: {video_path}")
-        return
-    if not model_path.exists():
-        print(f"Error: model not found: {model_path}")
-        return
+    for path, description in ((video_path, "video"), (model_path, "model"), (spaces_path, "spaces file")):
+        if not path.exists():
+            print(f"Error: {description} not found: {path}")
+            return
+
+    spaces = load_parking_spaces(spaces_path)
+    print(f"Loaded {len(spaces)} parking spaces from {spaces_path.name}")
 
     print(f"Loading model: {model_path.name}")
     detector = VehicleDetector(model_path)
@@ -108,11 +117,13 @@ def main() -> None:
         detections = detector.detect(frame)
         inference_ms = (time.perf_counter() - start) * 1000
 
+        draw_parking_spaces(frame, spaces)
         draw_detections(frame, detections)
         draw_info_panel(
             frame,
             [
                 f"Frame: {frame_number}/{total_frames}",
+                f"Spaces: {len(spaces)}",
                 f"Vehicles: {len(detections)}",
                 f"Inference: {inference_ms:.0f} ms",
             ],
